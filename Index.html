@@ -1,0 +1,209 @@
+(async function runEqualSharingSmokeTest() {
+  const STORAGE_KEY = "equal_sharing_visualizer_v6";
+  const originalRaw = localStorage.getItem(STORAGE_KEY);
+  const results = [];
+
+  const $ = (id) => document.getElementById(id);
+  const assert = (name, cond, detail = "") => {
+    results.push({ test: name, status: cond ? "PASS" : "FAIL", detail });
+    if (!cond) console.error(`FAIL: ${name}`, detail);
+  };
+  const submitForm = (formId) =>
+    $(formId).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+  try {
+    // 1. All 5 tabs switch cleanly
+    const tabMap = [
+      ["tabSharingBtn", "sharingModeView"],
+      ["tabScaleBtn", "scaleModeView"],
+      ["tabMul11Btn", "mul11ModeView"],
+      ["tabDistBtn", "distModeView"],
+      ["tabPlaceBtn", "placeModeView"],
+    ];
+    for (const [btnId, viewId] of tabMap) {
+      $(btnId).click();
+      const visibleViews = tabMap.filter(([, v]) => !$(v).classList.contains("hidden"));
+      assert(
+        `Tab: ${btnId}`,
+        visibleViews.length === 1 && visibleViews[0][1] === viewId,
+        `visible=${visibleViews.map(([, v]) => v).join(",")}`
+      );
+    }
+
+    // 2. Equal Sharing custom form (valid + invalid)
+    $("tabSharingBtn").click();
+    $("customTotalInput").value = "100";
+    $("customGroupsInput").value = "4";
+    submitForm("customForm");
+    $("forwardBtn").click();
+    $("forwardBtn").click();
+    assert(
+      "Sharing custom valid (100 / 4)",
+      $("statTotal").textContent === "100" &&
+        $("statGroups").textContent === "4" &&
+        $("statEach").textContent === "25" &&
+        $("customError").classList.contains("hidden"),
+      `each=${$("statEach").textContent}`
+    );
+    $("customTotalInput").value = "1";
+    submitForm("customForm");
+    assert("Sharing custom invalid error", !$("customError").classList.contains("hidden"));
+
+    // 3. Scale custom form (valid + step to 100%)
+    $("tabScaleBtn").click();
+    $("scaleValInput").value = "30";
+    $("scalePctInput").value = "50";
+    $("scaleUnitInput").value = "25";
+    submitForm("scaleCustomForm");
+    $("scaleForwardBtn").click();
+    $("scaleForwardBtn").click();
+    assert(
+      "Scale custom valid (30 is 50% -> 60)",
+      $("scaleStatWhole").textContent === "60" &&
+        $("scaleCustomError").classList.contains("hidden"),
+      `whole=${$("scaleStatWhole").textContent}`
+    );
+    $("scaleValInput").value = "-5";
+    submitForm("scaleCustomForm");
+    assert("Scale custom invalid error", !$("scaleCustomError").classList.contains("hidden"));
+
+    // 4. Multiply by 11 custom form
+    $("tabMul11Btn").click();
+    $("mul11NumInput").value = "42";
+    submitForm("mul11CustomForm");
+    $("mul11ForwardBtn").click();
+    $("mul11ForwardBtn").click();
+    assert(
+      "Mul11 custom valid (11 x 42 = 462)",
+      $("mul11StatAns").textContent === "462" &&
+        $("mul11CustomError").classList.contains("hidden"),
+      `ans=${$("mul11StatAns").textContent}`
+    );
+    $("mul11NumInput").value = "1";
+    submitForm("mul11CustomForm");
+    assert("Mul11 custom invalid error", !$("mul11CustomError").classList.contains("hidden"));
+
+    // 5. Distributive custom form
+    $("tabDistBtn").click();
+    $("distTotalInput").value = "7";
+    $("distAwayInput").value = "2";
+    $("distUnitInput").value = "4";
+    submitForm("distCustomForm");
+    $("distForwardBtn").click();
+    $("distForwardBtn").click();
+    assert(
+      "Dist custom valid ((7-2) x 4 = 20)",
+      $("distStatLeft").textContent.includes("5 groups (20)") &&
+        $("distCustomError").classList.contains("hidden"),
+      $("distStatLeft").textContent
+    );
+    $("distAwayInput").value = "9";
+    submitForm("distCustomForm");
+    assert("Dist custom invalid error", !$("distCustomError").classList.contains("hidden"));
+
+    // 6. Place Value custom form (with regrouping)
+    $("tabPlaceBtn").click();
+    $("pvAInput").value = "52";
+    $("pvOpSelect").value = "-";
+    $("pvBInput").value = "27";
+    submitForm("pvCustomForm");
+    $("pvForwardBtn").click();
+    $("pvForwardBtn").click();
+    $("pvForwardBtn").click();
+    assert(
+      "Place Value custom valid (52 - 27 = 25)",
+      $("pvStatAnswer").textContent === "25" &&
+        $("pvCustomError").classList.contains("hidden"),
+      `ans=${$("pvStatAnswer").textContent}`
+    );
+    $("pvBInput").value = "80";
+    submitForm("pvCustomForm");
+    assert("Place Value custom invalid error", !$("pvCustomError").classList.contains("hidden"));
+
+    // 7. TTL selector writes matching expiresAt
+    $("ttlSelect").value = "24";
+    $("ttlSelect").dispatchEvent(new Event("change", { bubbles: true }));
+    const savedEnv = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    const hrs = savedEnv.expiresAt
+      ? Math.round((savedEnv.expiresAt - Date.parse(savedEnv.savedAt)) / 3600000)
+      : -1;
+    assert("TTL expiry updates to 24h", hrs === 24 && savedEnv.ttlHours === 24, `hrs=${hrs}`);
+
+    // 8. JSON Export (stub Blob URL + anchor click)
+    let capturedBlob = null;
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    const origClick = HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = (blob) => {
+      capturedBlob = blob;
+      return "blob:smoke-test";
+    };
+    URL.revokeObjectURL = () => {};
+    HTMLAnchorElement.prototype.click = function () {};
+    try {
+      $("exportJsonBtn").click();
+    } finally {
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+      HTMLAnchorElement.prototype.click = origClick;
+    }
+    const exportedText = capturedBlob ? await capturedBlob.text() : "";
+    const exportedJson = exportedText ? JSON.parse(exportedText) : null;
+    assert(
+      "JSON export envelope valid",
+      Boolean(
+        exportedJson &&
+          exportedJson.schema === "equal-sharing-visualizer.v6" &&
+          typeof exportedJson.expiresAt === "number" &&
+          exportedJson.data
+      ),
+      exportedJson ? exportedJson.schema : "no blob"
+    );
+
+    // 9. JSON Import (expired snapshot triggers expiry banner + badge)
+    const expiredEnv = {
+      schema: "equal-sharing-visualizer.v6",
+      savedAt: new Date(Date.now() - 86400000 * 2).toISOString(),
+      expiresAt: Date.now() - 3600000,
+      ttlHours: 24,
+      data: { activeTab: "mul11", mul11Problem: { id: "imp-1", label: "11 × 25", n: 25 }, mul11Step: 2 },
+    };
+    const triggerImport = async (text) => {
+      const file = new File([text], "test.json", { type: "application/json" });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      $("importJsonInput").files = dt.files;
+      $("importJsonInput").dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 80));
+    };
+
+    await triggerImport(JSON.stringify(expiredEnv));
+    assert(
+      "JSON import handles expired TTL",
+      $("savedBadge").textContent.includes("Expired") &&
+        !$("expiryBanner").classList.contains("hidden") &&
+        $("mul11StatAns").textContent === "275",
+      $("savedBadge").textContent
+    );
+
+    // 10. JSON Import (corrupted file shows error banner)
+    await triggerImport("{not-valid-json");
+    assert(
+      "JSON import rejects invalid JSON",
+      $("expiryBanner").textContent.toLowerCase().includes("invalid"),
+      $("expiryBanner").textContent
+    );
+  } finally {
+    if (originalRaw === null) localStorage.removeItem(STORAGE_KEY);
+    else localStorage.setItem(STORAGE_KEY, originalRaw);
+  }
+
+  console.table(results);
+  const failed = results.filter((r) => r.status === "FAIL").length;
+  console.log(
+    failed === 0
+      ? `%cALL ${results.length} SMOKE TESTS PASSED`
+      : `%c${failed} / ${results.length} SMOKE TESTS FAILED`,
+    `font-weight:bold;color:${failed === 0 ? "#16a34a" : "#e11d48"}`
+  );
+})();
